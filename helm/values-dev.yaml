@@ -1,0 +1,8 @@
+replicaCount: 1
+
+config:
+  DB_URL: "jdbc:postgresql://eventflow-db.postgres.database.azure.com:5432/guest_db?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory"
+
+  DB_USERNAME: "guest_app"
+
+  API_DOCS_ENABLED: "true"

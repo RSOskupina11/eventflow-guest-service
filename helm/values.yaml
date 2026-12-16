@@ -1,0 +1,53 @@
+replicaCount: 1
+
+image:
+  repository: eventflow.azurecr.io/guest-service
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8083
+
+config:
+  API_DOCS_ENABLED: "false"
+
+existingSecrets:
+  database:
+    name: guest-service-db
+    passwordKey: DB_PASSWORD
+
+javaToolOptions: "-XX:MaxRAMPercentage=50.0"
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+
+  limits:
+    cpu: "1"
+    memory: 1Gi
+
+startupProbe:
+  httpGet:
+    path: /livez
+    port: http
+  periodSeconds: 5
+  timeoutSeconds: 3
+  failureThreshold: 30
+
+livenessProbe:
+  httpGet:
+    path: /livez
+    port: http
+  periodSeconds: 10
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: http
+  periodSeconds: 5
+  timeoutSeconds: 5
+  failureThreshold: 3

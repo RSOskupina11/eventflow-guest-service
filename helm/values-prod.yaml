@@ -1,0 +1,17 @@
+replicaCount: 2
+
+config:
+  DB_URL: "jdbc:postgresql://eventflow-db.postgres.database.azure.com:5432/guest_prod_db?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory"
+
+  DB_USERNAME: "guest_prod_app"
+
+  API_DOCS_ENABLED: "false"
+
+resources:
+  requests:
+    cpu: 300m
+    memory: 512Mi
+
+  limits:
+    cpu: "1"
+    memory: 1Gi

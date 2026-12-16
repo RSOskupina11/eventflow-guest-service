@@ -1,0 +1,14 @@
+.git/
+.idea/
+.vscode/
+.DS_Store
+*.swp
+*.bak
+*.tmp
+*.tgz
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.jks
