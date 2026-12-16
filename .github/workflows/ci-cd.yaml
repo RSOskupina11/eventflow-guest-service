@@ -136,13 +136,23 @@ jobs:
       - name: Build and push Docker image
         shell: bash
         run: |
-          IMAGE="${ACR_NAME}.azurecr.io/guest-service:${GITHUB_SHA}"
+          REPOSITORY="guest-service"
+          IMAGE="${ACR_NAME}.azurecr.io/${REPOSITORY}:${GITHUB_SHA}"
 
-          EXISTING_TAG=$(az acr repository show-tags \
+          EXISTING_REPO=$(az acr repository list \
             --name "$ACR_NAME" \
-            --repository guest-service \
-            --query "[?@=='${GITHUB_SHA}'] | [0]" \
+            --query "[?@=='${REPOSITORY}'] | [0]" \
             --output tsv)
+
+          EXISTING_TAG=""
+
+          if [ "$EXISTING_REPO" = "$REPOSITORY" ]; then
+            EXISTING_TAG=$(az acr repository show-tags \
+              --name "$ACR_NAME" \
+              --repository "$REPOSITORY" \
+              --query "[?@=='${GITHUB_SHA}'] | [0]" \
+              --output tsv)
+          fi
 
           if [ "$EXISTING_TAG" = "$GITHUB_SHA" ]; then
             echo "Image already exists. Reusing $IMAGE"
@@ -153,7 +163,6 @@ jobs:
 
             docker push "$IMAGE"
           fi
-
       - name: Set up kubectl
         uses: azure/setup-kubectl@v4
         with:
