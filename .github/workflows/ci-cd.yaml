@@ -1,0 +1,347 @@
+name: Guest Service CI/CD
+
+on:
+  push:
+    branches:
+      - dev
+      - main
+
+  pull_request:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test and validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:17
+
+        env:
+          POSTGRES_DB: guest_db
+          POSTGRES_USER: guest_app
+          POSTGRES_PASSWORD: ci-test-password
+
+        ports:
+          - 5433:5432
+
+        options: >-
+          --health-cmd "pg_isready -U guest_app -d guest_db"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DB_URL: jdbc:postgresql://localhost:5433/guest_db
+      DB_USERNAME: guest_app
+      DB_PASSWORD: ci-test-password
+
+      API_DOCS_ENABLED: "true"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Run Maven tests
+        run: |
+          chmod +x mvnw
+          ./mvnw --batch-mode clean verify
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.18.4
+
+      - name: Validate development Helm chart
+        run: |
+          helm lint ./helm \
+            -f ./helm/values-dev.yaml
+
+      - name: Validate production Helm chart
+        run: |
+          helm lint ./helm \
+            -f ./helm/values-prod.yaml
+
+      - name: Render development manifests
+        run: |
+          helm template guest-service ./helm \
+            --namespace eventflow \
+            -f ./helm/values-dev.yaml \
+            > /tmp/guest-service-dev.yaml
+
+      - name: Render production manifests
+        run: |
+          helm template guest-service ./helm \
+            --namespace eventflow-prod \
+            -f ./helm/values-prod.yaml \
+            > /tmp/guest-service-prod.yaml
+
+  deploy-dev:
+    name: Build and deploy to dev
+    needs: test
+
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    environment: dev
+
+    permissions:
+      contents: read
+      id-token: write
+
+    concurrency:
+      group: guest-service-release
+      cancel-in-progress: false
+
+    env:
+      ACR_NAME: ${{ secrets.ACR_NAME }}
+      AKS_RESOURCE_GROUP: ${{ secrets.AKS_RESOURCE_GROUP }}
+      AKS_CLUSTER_NAME: ${{ secrets.AKS_CLUSTER_NAME }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Authenticate with Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Authenticate with ACR
+        run: az acr login --name "$ACR_NAME"
+
+      - name: Build and push Docker image
+        shell: bash
+        run: |
+          IMAGE="${ACR_NAME}.azurecr.io/guest-service:${GITHUB_SHA}"
+
+          EXISTING_TAG=$(az acr repository show-tags \
+            --name "$ACR_NAME" \
+            --repository guest-service \
+            --query "[?@=='${GITHUB_SHA}'] | [0]" \
+            --output tsv)
+
+          if [ "$EXISTING_TAG" = "$GITHUB_SHA" ]; then
+            echo "Image already exists. Reusing $IMAGE"
+          else
+            docker build \
+              --platform linux/amd64 \
+              --tag "$IMAGE" .
+
+            docker push "$IMAGE"
+          fi
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: v1.35.8
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.18.4
+
+      - name: Configure AKS access
+        shell: bash
+        run: |
+          KUBE_CONFIG="$RUNNER_TEMP/kubeconfig"
+
+          az aks get-credentials \
+            --resource-group "$AKS_RESOURCE_GROUP" \
+            --name "$AKS_CLUSTER_NAME" \
+            --file "$KUBE_CONFIG" \
+            --overwrite-existing
+
+          chmod 600 "$KUBE_CONFIG"
+
+          echo "KUBECONFIG=$KUBE_CONFIG" >> "$GITHUB_ENV"
+
+      - name: Verify AKS access
+        run: kubectl get namespace eventflow
+
+      - name: Deploy Guest Service
+        shell: bash
+        run: |
+          helm upgrade --install guest-service ./helm \
+            --namespace eventflow \
+            --values ./helm/values-dev.yaml \
+            --set-string image.repository="${ACR_NAME}.azurecr.io/guest-service" \
+            --set-string image.tag="${GITHUB_SHA}" \
+            --atomic \
+            --wait \
+            --timeout 5m \
+            --history-max 10
+
+      - name: Verify deployment
+        run: |
+          kubectl rollout status deployment/guest-service \
+            --namespace eventflow \
+            --timeout=120s
+
+          kubectl get pods \
+            --namespace eventflow \
+            -l app.kubernetes.io/name=guest-service
+
+          helm list --namespace eventflow
+
+  deploy-prod:
+    name: Promote to production
+    needs: test
+
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    environment: prod
+
+    permissions:
+      contents: read
+      id-token: write
+
+    concurrency:
+      group: guest-service-release
+      cancel-in-progress: false
+
+    env:
+      ACR_NAME: ${{ secrets.ACR_NAME }}
+      AKS_RESOURCE_GROUP: ${{ secrets.AKS_RESOURCE_GROUP }}
+      AKS_CLUSTER_NAME: ${{ secrets.AKS_CLUSTER_NAME }}
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Authenticate with Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: v1.35.8
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.18.4
+
+      - name: Configure AKS access
+        shell: bash
+        run: |
+          KUBE_CONFIG="$RUNNER_TEMP/kubeconfig"
+
+          az aks get-credentials \
+            --resource-group "$AKS_RESOURCE_GROUP" \
+            --name "$AKS_CLUSTER_NAME" \
+            --file "$KUBE_CONFIG" \
+            --overwrite-existing
+
+          chmod 600 "$KUBE_CONFIG"
+
+          echo "KUBECONFIG=$KUBE_CONFIG" >> "$GITHUB_ENV"
+
+      - name: Resolve release image
+        shell: bash
+        run: |
+          kubectl rollout status deployment/guest-service \
+            --namespace eventflow \
+            --timeout=120s
+
+          DEV_IMAGE=$(kubectl get deployment guest-service \
+            --namespace eventflow \
+            -o jsonpath='{.spec.template.spec.containers[0].image}')
+
+          PREFIX="${ACR_NAME}.azurecr.io/guest-service:"
+
+          if [[ "$DEV_IMAGE" != "$PREFIX"* ]]; then
+            echo "Unexpected development image repository."
+            exit 1
+          fi
+
+          IMAGE_TAG="${DEV_IMAGE#"$PREFIX"}"
+
+          if [[ ! "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid image tag. Expected a full Git commit SHA."
+            exit 1
+          fi
+
+          if ! git merge-base --is-ancestor "$IMAGE_TAG" HEAD; then
+            echo "Selected commit is not part of main history."
+            exit 1
+          fi
+
+          echo "Promoting dev release: $IMAGE_TAG"
+          echo "IMAGE_TAG=$IMAGE_TAG" >> "$GITHUB_ENV"
+
+      - name: Verify image exists in ACR
+        run: |
+          az acr repository show \
+            --name "$ACR_NAME" \
+            --image "guest-service:${IMAGE_TAG}" \
+            --output none
+
+      - name: Checkout matching Helm chart
+        run: git checkout --detach "$IMAGE_TAG"
+
+      - name: Validate production Helm chart
+        run: |
+          helm lint ./helm \
+            -f ./helm/values-prod.yaml
+
+      - name: Deploy Guest Service to production
+        shell: bash
+        run: |
+          helm upgrade --install guest-service ./helm \
+            --namespace eventflow-prod \
+            --values ./helm/values-prod.yaml \
+            --set-string image.repository="${ACR_NAME}.azurecr.io/guest-service" \
+            --set-string image.tag="${IMAGE_TAG}" \
+            --atomic \
+            --wait \
+            --timeout 5m \
+            --history-max 10
+
+      - name: Verify production deployment
+        run: |
+          kubectl rollout status deployment/guest-service \
+            --namespace eventflow-prod \
+            --timeout=120s
+
+          kubectl get pods \
+            --namespace eventflow-prod \
+            -l app.kubernetes.io/name=guest-service
+
+          helm list --namespace eventflow-prod
+
+          echo "### Production deployment" >> "$GITHUB_STEP_SUMMARY"
+          echo "Deployed commit: \`${IMAGE_TAG}\`" >> "$GITHUB_STEP_SUMMARY"
