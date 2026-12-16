@@ -1,0 +1,20 @@
+services:
+  guest-db:
+    image: postgres:17
+    container_name: eventflow-guest-db
+    environment:
+      POSTGRES_DB: guest_db
+      POSTGRES_USER: guest_app
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-guest_local_pass}
+    ports:
+      - "5435:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U guest_app -d guest_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - guest_db_data:/var/lib/postgresql/data
+
+volumes:
+  guest_db_data:

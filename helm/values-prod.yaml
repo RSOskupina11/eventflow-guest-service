@@ -5,7 +5,13 @@ config:
 
   DB_USERNAME: "guest_prod_app"
 
+  JWT_ISSUER: "https://auth.prod.eventflow.example"
+
   API_DOCS_ENABLED: "false"
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
 
 resources:
   requests:
