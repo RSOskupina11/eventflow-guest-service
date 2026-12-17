@@ -2,15 +2,30 @@ spring:
   application:
     name: guest-service
 
+  config:
+    import: "optional:kubernetes:"
+
+  threads:
+    virtual:
+      enabled: true
+
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 10MB
+
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5435/guest_db}
     username: ${DB_USERNAME:guest_app}
-    password: ${DB_PASSWORD}
+    password: ${DB_PASSWORD:}
 
     hikari:
       connection-timeout: 3000
       validation-timeout: 1000
-      maximum-pool-size: 5
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:5}
       minimum-idle: 1
 
   jpa:
@@ -22,14 +37,35 @@ spring:
     enabled: true
     locations: classpath:db/migration
 
+  cloud:
+    kubernetes:
+      enabled: ${KUBERNETES_CONFIG_ENABLED:false}
+      config:
+        enabled: ${KUBERNETES_CONFIG_ENABLED:false}
+        name: ${KUBERNETES_CONFIG_NAME:guest-service-dynamic}
+        read-type: SINGLE
+        include-profile-specific-sources: false
+        fail-fast: true
+      reload:
+        enabled: ${KUBERNETES_CONFIG_ENABLED:false}
+        mode: polling
+        strategy: refresh
+        period: 15s
+        monitoring-secrets: false
+      secrets:
+        enabled: false
+      discovery:
+        enabled: false
+
 server:
   port: ${SERVER_PORT:8083}
+  shutdown: graceful
 
 management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus
 
   endpoint:
     health:
@@ -46,6 +82,10 @@ management:
         readiness:
           include: readinessState,db
 
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
 springdoc:
   api-docs:
     enabled: ${API_DOCS_ENABLED:true}
@@ -60,3 +100,37 @@ springdoc:
   paths-to-match: /api/**
   show-actuator: false
   override-with-generic-response: false
+
+app:
+  security:
+    jwt:
+      jwks-uri: ${JWT_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
+      issuer: ${JWT_ISSUER:https://auth.eventflow.example}
+      audience: ${JWT_AUDIENCE:eventflow-api}
+
+  event-service:
+    base-url: ${EVENT_SERVICE_BASE_URL:http://localhost:8082}
+    connect-timeout-ms: ${EVENT_SERVICE_CONNECT_TIMEOUT_MS:1000}
+    read-timeout-ms: ${EVENT_SERVICE_READ_TIMEOUT_MS:2000}
+    resilience:
+      circuit-breaker-sliding-window-size: 20
+      circuit-breaker-minimum-calls: 10
+      circuit-breaker-failure-rate-threshold: 50
+      circuit-breaker-slow-call-duration-ms: 1500
+      circuit-breaker-slow-call-rate-threshold: 50
+      circuit-breaker-wait-duration-open-ms: 30000
+      circuit-breaker-permitted-half-open-calls: 5
+      retry-max-attempts: 3
+      retry-initial-interval-ms: 200
+      retry-multiplier: 2.0
+      retry-randomization-factor: 0.5
+      bulkhead-max-concurrent-calls: 25
+      bulkhead-max-wait-ms: 0
+
+  guests:
+    max-guests-per-event: ${APP_GUESTS_MAX_PER_EVENT:500}
+    csv-import-enabled: ${APP_GUESTS_CSV_IMPORT_ENABLED:true}
+    csv-max-rows: ${APP_GUESTS_CSV_MAX_ROWS:200}
+    csv-max-file-size-bytes: ${APP_GUESTS_CSV_MAX_FILE_SIZE_BYTES:1048576}
+    default-page-size: ${APP_GUESTS_DEFAULT_PAGE_SIZE:20}
+    max-page-size: ${APP_GUESTS_MAX_PAGE_SIZE:100}
