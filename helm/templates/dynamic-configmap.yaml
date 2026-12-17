@@ -15,7 +15,7 @@ data:
   app.guests.max-guests-per-event: {{ .Values.dynamicConfig.maxGuestsPerEvent | quote }}
   app.guests.csv-import-enabled: {{ .Values.dynamicConfig.csvImportEnabled | quote }}
   app.guests.csv-max-rows: {{ .Values.dynamicConfig.csvMaxRows | quote }}
-  app.guests.csv-max-file-size-bytes: {{ .Values.dynamicConfig.csvMaxFileSizeBytes | quote }}
+  app.guests.csv-max-file-size-bytes: {{ .Values.dynamicConfig.csvMaxFileSizeBytes | int64 | quote }}
   app.guests.default-page-size: {{ .Values.dynamicConfig.defaultPageSize | quote }}
   app.guests.max-page-size: {{ .Values.dynamicConfig.maxPageSize | quote }}
 {{- end }}
