@@ -15,7 +15,7 @@ podDisruptionBudget:
 
 resources:
   requests:
-    cpu: 300m
+    cpu: 150m
     memory: 512Mi
 
   limits:
