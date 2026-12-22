@@ -5,6 +5,6 @@ config:
 
   DB_USERNAME: "guest_app"
 
-  JWT_ISSUER: "https://auth.eventflow.example"
+  JWT_ISSUER: "https://auth.dev.eventflow.example"
 
   API_DOCS_ENABLED: "true"

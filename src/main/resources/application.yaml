@@ -105,7 +105,7 @@ app:
   security:
     jwt:
       jwks-uri: ${JWT_JWKS_URI:http://localhost:8081/.well-known/jwks.json}
-      issuer: ${JWT_ISSUER:https://auth.eventflow.example}
+      issuer: ${JWT_ISSUER:https://auth.dev.eventflow.example}
       audience: ${JWT_AUDIENCE:eventflow-api}
 
   event-service:

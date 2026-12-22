@@ -17,7 +17,7 @@ import java.util.UUID;
 
 public final class TestJwtFactory {
 
-    public static final String DEFAULT_ISSUER = "https://auth.eventflow.example";
+    public static final String DEFAULT_ISSUER = "https://auth.dev.eventflow.example";
     public static final String DEFAULT_AUDIENCE = "eventflow-api";
 
     private final RSAKey rsaKey;
