@@ -1,6 +1,7 @@
 replicaCount: 1
 
 config:
+  EVENTFLOW_ETCD_PREFIX: "/eventflow/dev/guest/"
   DB_URL: "jdbc:postgresql://eventflow-db.postgres.database.azure.com:5432/guest_db?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory"
 
   DB_USERNAME: "guest_app"

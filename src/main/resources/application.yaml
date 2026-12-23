@@ -2,9 +2,6 @@ spring:
   application:
     name: guest-service
 
-  config:
-    import: "optional:kubernetes:"
-
   threads:
     virtual:
       enabled: true
@@ -37,25 +34,15 @@ spring:
     enabled: true
     locations: classpath:db/migration
 
-  cloud:
-    kubernetes:
-      enabled: ${KUBERNETES_CONFIG_ENABLED:false}
-      config:
-        enabled: ${KUBERNETES_CONFIG_ENABLED:false}
-        name: ${KUBERNETES_CONFIG_NAME:guest-service-dynamic}
-        read-type: SINGLE
-        include-profile-specific-sources: false
-        fail-fast: true
-      reload:
-        enabled: ${KUBERNETES_CONFIG_ENABLED:false}
-        mode: polling
-        strategy: refresh
-        period: 15s
-        monitoring-secrets: false
-      secrets:
-        enabled: false
-      discovery:
-        enabled: false
+eventflow:
+  resilience:
+    clients:
+      event-service:
+        # Preserve the old timeout aliases. Empty values inherit the shared defaults.
+        connect-timeout-ms: ${app.event-service.connect-timeout-ms:${EVENT_SERVICE_CONNECT_TIMEOUT_MS:}}
+        read-timeout-ms: ${app.event-service.read-timeout-ms:${EVENT_SERVICE_READ_TIMEOUT_MS:}}
+  etcd:
+    enabled: false
 
 server:
   port: ${SERVER_PORT:8083}
@@ -110,22 +97,6 @@ app:
 
   event-service:
     base-url: ${EVENT_SERVICE_BASE_URL:http://localhost:8082}
-    connect-timeout-ms: ${EVENT_SERVICE_CONNECT_TIMEOUT_MS:1000}
-    read-timeout-ms: ${EVENT_SERVICE_READ_TIMEOUT_MS:2000}
-    resilience:
-      circuit-breaker-sliding-window-size: 20
-      circuit-breaker-minimum-calls: 10
-      circuit-breaker-failure-rate-threshold: 50
-      circuit-breaker-slow-call-duration-ms: 1500
-      circuit-breaker-slow-call-rate-threshold: 50
-      circuit-breaker-wait-duration-open-ms: 30000
-      circuit-breaker-permitted-half-open-calls: 5
-      retry-max-attempts: 3
-      retry-initial-interval-ms: 200
-      retry-multiplier: 2.0
-      retry-randomization-factor: 0.5
-      bulkhead-max-concurrent-calls: 25
-      bulkhead-max-wait-ms: 0
 
   guests:
     max-guests-per-event: ${APP_GUESTS_MAX_PER_EVENT:500}

@@ -7,8 +7,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -34,14 +32,13 @@ import org.springframework.security.web.SecurityFilterChain;
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity
-@EnableConfigurationProperties({JwtProperties.class, EventServiceClientProperties.class})
 public class SecurityConfig {
 
     @Bean
     SecurityFilterChain securityFilterChain(
             HttpSecurity http,
             JwtAuthenticationConverter jwtAuthenticationConverter,
-            @Value("${springdoc.api-docs.enabled:true}") boolean apiDocsEnabled
+            GuestSettings settings
     ) throws Exception {
         http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -58,7 +55,7 @@ public class SecurityConfig {
                             "/actuator/info",
                             "/actuator/prometheus"
                     ).permitAll();
-                    if (apiDocsEnabled) {
+                    if (settings.isApiDocsEnabled()) {
                         auth.requestMatchers(
                                 "/swagger-ui.html",
                                 "/swagger-ui/**",
@@ -80,9 +77,9 @@ public class SecurityConfig {
     }
 
     @Bean
-    JwtDecoder jwtDecoder(JwtProperties jwtProperties) {
+    JwtDecoder jwtDecoder(GuestSettings settings) {
         NimbusJwtDecoder decoder = NimbusJwtDecoder
-                .withJwkSetUri(jwtProperties.jwksUri())
+                .withJwkSetUri(settings.getJwksUri())
                 .jwsAlgorithm(SignatureAlgorithm.RS256)
                 .build();
 
@@ -96,8 +93,8 @@ public class SecurityConfig {
         );
 
         OAuth2TokenValidator<Jwt> validator = new DelegatingOAuth2TokenValidator<>(
-                JwtValidators.createDefaultWithIssuer(jwtProperties.issuer()),
-                new AudienceValidator(jwtProperties.audience()),
+                JwtValidators.createDefaultWithIssuer(settings.getJwtIssuer()),
+                new AudienceValidator(settings.getJwtAudience()),
                 expirationRequired,
                 subjectUuidValidator
         );

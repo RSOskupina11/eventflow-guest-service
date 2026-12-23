@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.10
 FROM eclipse-temurin:21-jdk AS build
 
 WORKDIR /workspace
@@ -7,11 +8,15 @@ COPY mvnw pom.xml ./
 
 RUN chmod +x mvnw
 
-RUN ./mvnw -B dependency:go-offline
+RUN --mount=type=secret,id=PACKAGES_USER,env=PACKAGES_USER,required=true \
+    --mount=type=secret,id=PACKAGES_TOKEN,env=PACKAGES_TOKEN,required=true \
+    ./mvnw -s .mvn/github.xml -B dependency:go-offline
 
 COPY src/ src/
 
-RUN ./mvnw -B clean package -DskipTests
+RUN --mount=type=secret,id=PACKAGES_USER,env=PACKAGES_USER,required=true \
+    --mount=type=secret,id=PACKAGES_TOKEN,env=PACKAGES_TOKEN,required=true \
+    ./mvnw -s .mvn/github.xml -B clean package -DskipTests
 
 
 FROM eclipse-temurin:21-jre

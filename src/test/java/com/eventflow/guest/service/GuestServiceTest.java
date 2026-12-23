@@ -10,7 +10,10 @@ import static org.mockito.Mockito.when;
 
 import com.eventflow.guest.client.EventOwnershipClient;
 import com.eventflow.guest.client.EventOwnershipDto;
-import com.eventflow.guest.config.GuestDynamicProperties;
+import com.eventflow.guest.config.GuestSettings;
+import com.eventflow.guest.config.TestSettings;
+import com.eventflow.etcd.config.ConfigurationProvider;
+import java.util.Map;
 import com.eventflow.guest.domain.AttendanceStatus;
 import com.eventflow.guest.domain.GuestEntity;
 import com.eventflow.guest.domain.RsvpStatus;
@@ -47,7 +50,7 @@ class GuestServiceTest {
     @Mock
     private EventOwnershipClient eventOwnershipClient;
 
-    private GuestDynamicProperties dynamicProperties;
+    private ConfigurationProvider provider;
     private GuestService guestService;
 
     private final UUID organizerId = UUID.randomUUID();
@@ -56,13 +59,14 @@ class GuestServiceTest {
 
     @BeforeEach
     void setUp() {
-        dynamicProperties = new GuestDynamicProperties();
+        provider = TestSettings.provider();
+        GuestSettings settings = TestSettings.guest(provider);
         guestService = new GuestService(
                 guestRepository,
                 eventOwnershipClient,
                 new GuestCsvParser(),
                 new GuestMapper(),
-                dynamicProperties
+                settings
         );
     }
 
@@ -101,7 +105,7 @@ class GuestServiceTest {
     @Test
     void addGuestRejectsWhenEventQuotaExceeded() {
         stubOwnedEvent();
-        dynamicProperties.setMaxGuestsPerEvent(3);
+        provider.update(Map.of("app.guests.max-guests-per-event", "3"));
         when(guestRepository.existsByEventIdAndNormalizedEmail(eventId, "new@example.com")).thenReturn(false);
         when(guestRepository.countByEventId(eventId)).thenReturn(3L);
 
@@ -184,7 +188,7 @@ class GuestServiceTest {
 
     @Test
     void csvImportFailsWhenDynamicFlagDisabled() {
-        dynamicProperties.setCsvImportEnabled(false);
+        provider.update(Map.of("app.guests.csv-import-enabled", "false"));
         MockMultipartFile file = new MockMultipartFile("file", "guests.csv", "text/csv", "a@example.com".getBytes(StandardCharsets.UTF_8));
 
         assertThatThrownBy(() -> guestService.importGuestsCsv(organizerId, token, eventId, file))

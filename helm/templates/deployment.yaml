@@ -28,12 +28,7 @@ spec:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
 
     spec:
-      {{- if .Values.dynamicConfig.enabled }}
-      serviceAccountName: {{ include "guest-service.fullname" . }}
-      automountServiceAccountToken: true
-      {{- else }}
       automountServiceAccountToken: false
-      {{- end }}
 
       terminationGracePeriodSeconds: 40
 
@@ -45,6 +40,13 @@ spec:
         seccompProfile:
           type: RuntimeDefault
 
+      volumes:
+        - name: etcd-ca
+          secret:
+            secretName: guest-etcd
+            items:
+              - key: ca.crt
+                path: ca.crt
       containers:
         - name: guest-service
 
@@ -56,11 +58,21 @@ spec:
               containerPort: {{ .Values.service.port }}
               protocol: TCP
 
+          volumeMounts:
+            - name: etcd-ca
+              mountPath: /run/etcd
+              readOnly: true
           envFrom:
             - configMapRef:
                 name: {{ include "guest-service.fullname" . }}-config
 
           env:
+            - name: EVENTFLOW_ETCD_USERNAME
+              valueFrom:
+                secretKeyRef: { name: guest-etcd, key: username }
+            - name: EVENTFLOW_ETCD_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: guest-etcd, key: password }
             - name: DB_PASSWORD
               valueFrom:
                 secretKeyRef:

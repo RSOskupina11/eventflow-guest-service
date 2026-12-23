@@ -1,7 +1,7 @@
 package com.eventflow.guest.service;
 
 import com.eventflow.guest.client.EventOwnershipClient;
-import com.eventflow.guest.config.GuestDynamicProperties;
+import com.eventflow.guest.config.GuestSettings;
 import com.eventflow.guest.domain.AttendanceStatus;
 import com.eventflow.guest.domain.GuestEntity;
 import com.eventflow.guest.domain.RsvpStatus;
@@ -47,20 +47,20 @@ public class GuestService {
     private final EventOwnershipClient eventOwnershipClient;
     private final GuestCsvParser csvParser;
     private final GuestMapper guestMapper;
-    private final GuestDynamicProperties dynamicProperties;
+    private final GuestSettings guestSettings;
 
     public GuestService(
             GuestRepository guestRepository,
             EventOwnershipClient eventOwnershipClient,
             GuestCsvParser csvParser,
             GuestMapper guestMapper,
-            GuestDynamicProperties dynamicProperties
+            GuestSettings guestSettings
     ) {
         this.guestRepository = guestRepository;
         this.eventOwnershipClient = eventOwnershipClient;
         this.csvParser = csvParser;
         this.guestMapper = guestMapper;
-        this.dynamicProperties = dynamicProperties;
+        this.guestSettings = guestSettings;
     }
 
     @Transactional
@@ -77,7 +77,8 @@ public class GuestService {
             throw new DuplicateGuestException(request.email().trim());
         }
 
-        int maxGuests = dynamicProperties.getMaxGuestsPerEvent();
+        var settings = guestSettings.snapshot();
+        int maxGuests = settings.maxGuestsPerEvent();
         if (guestRepository.countByEventId(eventId) >= maxGuests) {
             throw new GuestQuotaExceededException(maxGuests);
         }
@@ -108,11 +109,12 @@ public class GuestService {
         eventOwnershipClient.verifyOwnership(eventId, organizerId, bearerToken);
 
         int safePage = page == null ? 0 : Math.max(0, page);
-        int requestedSize = size == null ? dynamicProperties.getDefaultPageSize() : size;
+        var settings = guestSettings.snapshot();
+        int requestedSize = size == null ? settings.defaultPageSize() : size;
         if (requestedSize < 1) {
             throw new IllegalArgumentException("Page size must be at least 1");
         }
-        int boundedSize = Math.min(requestedSize, dynamicProperties.getMaxPageSize());
+        int boundedSize = Math.min(requestedSize, settings.maxPageSize());
 
         Pageable pageable = PageRequest.of(
                 safePage,
@@ -228,13 +230,14 @@ public class GuestService {
             UUID eventId,
             MultipartFile file
     ) {
-        if (!dynamicProperties.isCsvImportEnabled()) {
+        var settings = guestSettings.snapshot();
+        if (!settings.csvImportEnabled()) {
             throw new CsvImportDisabledException();
         }
         if (file == null || file.isEmpty()) {
             throw new InvalidCsvException("CSV file must not be empty");
         }
-        long maxFileBytes = dynamicProperties.getCsvMaxFileSizeBytes();
+        long maxFileBytes = settings.csvMaxFileSizeBytes();
         if (file.getSize() > maxFileBytes) {
             throw new InvalidCsvException("CSV file exceeds maximum size of " + maxFileBytes + " bytes");
         }
@@ -244,7 +247,7 @@ public class GuestService {
 
         GuestCsvParser.ParsedCsvResult parsed;
         try {
-            parsed = csvParser.parse(file.getInputStream(), dynamicProperties.getCsvMaxRows());
+            parsed = csvParser.parse(file.getInputStream(), settings.csvMaxRows());
         } catch (IOException ex) {
             throw new InvalidCsvException("Unable to read uploaded CSV file: " + ex.getMessage());
         }
@@ -278,7 +281,7 @@ public class GuestService {
             }
         }
 
-        int maxGuests = dynamicProperties.getMaxGuestsPerEvent();
+        int maxGuests = settings.maxGuestsPerEvent();
         long currentCount = guestRepository.countByEventId(eventId);
         if (currentCount + toInsert.size() > maxGuests) {
             throw new GuestQuotaExceededException(maxGuests);

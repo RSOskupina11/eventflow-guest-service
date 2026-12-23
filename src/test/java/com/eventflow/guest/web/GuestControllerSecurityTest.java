@@ -47,6 +47,8 @@ import org.springframework.test.web.servlet.MockMvc;
 
 @WebMvcTest(controllers = GuestController.class)
 @Import({
+        com.eventflow.etcd.autoconfigure.EtcdAutoConfiguration.class,
+        com.eventflow.guest.config.GuestSettings.class,
         SecurityConfig.class,
         CurrentOrganizerProvider.class,
         GlobalExceptionHandler.class,

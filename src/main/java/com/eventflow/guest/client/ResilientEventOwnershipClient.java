@@ -1,34 +1,19 @@
 package com.eventflow.guest.client;
 
-import com.eventflow.guest.config.EventServiceClientProperties;
+import com.eventflow.resilience.ResilienceClientFactory;
+import com.eventflow.resilience.ResilientExecutor;
+import com.eventflow.guest.config.GuestSettings;
 import com.eventflow.guest.web.error.EventAccessDeniedException;
 import com.eventflow.guest.web.error.EventNotFoundException;
 import com.eventflow.guest.web.error.EventServiceUnavailableException;
-import io.github.resilience4j.bulkhead.Bulkhead;
-import io.github.resilience4j.bulkhead.BulkheadConfig;
 import io.github.resilience4j.bulkhead.BulkheadFullException;
-import io.github.resilience4j.bulkhead.BulkheadRegistry;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
-import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
-import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
-import io.github.resilience4j.core.IntervalFunction;
-import io.github.resilience4j.micrometer.tagged.TaggedBulkheadMetrics;
-import io.github.resilience4j.micrometer.tagged.TaggedCircuitBreakerMetrics;
-import io.github.resilience4j.micrometer.tagged.TaggedRetryMetrics;
-import io.github.resilience4j.retry.Retry;
-import io.github.resilience4j.retry.RetryConfig;
-import io.github.resilience4j.retry.RetryRegistry;
-import io.micrometer.core.instrument.MeterRegistry;
-import java.time.Duration;
 import java.util.UUID;
-import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
@@ -46,84 +31,23 @@ import org.springframework.web.client.RestClient;
 public class ResilientEventOwnershipClient implements EventOwnershipClient {
 
     private static final Logger log = LoggerFactory.getLogger(ResilientEventOwnershipClient.class);
-    private static final String INSTANCE_NAME = "eventService";
+    private static final ResilienceClientFactory.Policy OWNERSHIP = new ResilienceClientFactory.Policy(
+            error -> error instanceof EventServiceUnavailableException || error instanceof ResourceAccessException,
+            error -> error instanceof EventNotFoundException || error instanceof EventAccessDeniedException);
 
     private final RestClient restClient;
-    private final CircuitBreaker circuitBreaker;
-    private final Retry retry;
-    private final Bulkhead bulkhead;
+    private final ResilientExecutor executor;
 
-    public ResilientEventOwnershipClient(
-            EventServiceClientProperties properties,
-            ObjectProvider<MeterRegistry> meterRegistryProvider
-    ) {
-        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
-        requestFactory.setConnectTimeout(Duration.ofMillis(properties.connectTimeoutMs()));
-        requestFactory.setReadTimeout(Duration.ofMillis(properties.readTimeoutMs()));
-
-        this.restClient = RestClient.builder()
-                .baseUrl(properties.baseUrl())
-                .requestFactory(requestFactory)
-                .build();
-
-        EventServiceClientProperties.ResilienceProperties r = properties.resilience();
-
-        CircuitBreakerConfig cbConfig = CircuitBreakerConfig.custom()
-                .slidingWindowType(CircuitBreakerConfig.SlidingWindowType.COUNT_BASED)
-                .slidingWindowSize(r.circuitBreakerSlidingWindowSize())
-                .minimumNumberOfCalls(r.circuitBreakerMinimumCalls())
-                .failureRateThreshold(r.circuitBreakerFailureRateThreshold())
-                .slowCallDurationThreshold(Duration.ofMillis(r.circuitBreakerSlowCallDurationMs()))
-                .slowCallRateThreshold(r.circuitBreakerSlowCallRateThreshold())
-                .waitDurationInOpenState(Duration.ofMillis(r.circuitBreakerWaitDurationOpenMs()))
-                .permittedNumberOfCallsInHalfOpenState(r.circuitBreakerPermittedHalfOpenCalls())
-                .ignoreExceptions(EventNotFoundException.class, EventAccessDeniedException.class)
-                .build();
-        CircuitBreakerRegistry cbRegistry = CircuitBreakerRegistry.of(cbConfig);
-        this.circuitBreaker = cbRegistry.circuitBreaker(INSTANCE_NAME);
-
-        RetryConfig retryConfig = RetryConfig.custom()
-                .maxAttempts(r.retryMaxAttempts())
-                .intervalFunction(IntervalFunction.ofExponentialRandomBackoff(
-                        r.retryInitialIntervalMs(),
-                        r.retryMultiplier(),
-                        r.retryRandomizationFactor()
-                ))
-                .retryExceptions(EventServiceUnavailableException.class, ResourceAccessException.class)
-                .ignoreExceptions(
-                        EventNotFoundException.class,
-                        EventAccessDeniedException.class,
-                        CallNotPermittedException.class,
-                        BulkheadFullException.class
-                )
-                .build();
-        RetryRegistry retryRegistry = RetryRegistry.of(retryConfig);
-        this.retry = retryRegistry.retry(INSTANCE_NAME);
-
-        BulkheadConfig bulkheadConfig = BulkheadConfig.custom()
-                .maxConcurrentCalls(r.bulkheadMaxConcurrentCalls())
-                .maxWaitDuration(Duration.ofMillis(r.bulkheadMaxWaitMs()))
-                .build();
-        BulkheadRegistry bulkheadRegistry = BulkheadRegistry.of(bulkheadConfig);
-        this.bulkhead = bulkheadRegistry.bulkhead(INSTANCE_NAME);
-
-        MeterRegistry meterRegistry = meterRegistryProvider.getIfAvailable();
-        if (meterRegistry != null) {
-            TaggedCircuitBreakerMetrics.ofCircuitBreakerRegistry(cbRegistry).bindTo(meterRegistry);
-            TaggedRetryMetrics.ofRetryRegistry(retryRegistry).bindTo(meterRegistry);
-            TaggedBulkheadMetrics.ofBulkheadRegistry(bulkheadRegistry).bindTo(meterRegistry);
-        }
+    public ResilientEventOwnershipClient(GuestSettings settings, ResilienceClientFactory factory) {
+        // Keep the existing Micrometer instance label for dashboards.
+        executor = factory.client("event-service", "eventService", OWNERSHIP);
+        restClient = executor.httpClient().baseUrl(settings.getEventServiceBaseUrl()).build();
     }
 
     @Override
     public EventOwnershipDto verifyOwnership(UUID eventId, UUID expectedOrganizerId, String bearerToken) {
-        Supplier<EventOwnershipDto> supplier = () -> executeOwnershipCall(eventId, expectedOrganizerId, bearerToken);
-        supplier = Bulkhead.decorateSupplier(bulkhead, supplier);
-        supplier = CircuitBreaker.decorateSupplier(circuitBreaker, supplier);
-        supplier = Retry.decorateSupplier(retry, supplier);
-
         try {
-            return supplier.get();
+            return executor.executeWithRetry(() -> executeOwnershipCall(eventId, expectedOrganizerId, bearerToken));
         } catch (CallNotPermittedException ex) {
             log.warn("Event Service circuit breaker OPEN while verifying eventId={}", eventId);
             throw new EventServiceUnavailableException(
@@ -136,7 +60,7 @@ public class ResilientEventOwnershipClient implements EventOwnershipClient {
     }
 
     CircuitBreaker.State circuitBreakerState() {
-        return circuitBreaker.getState();
+        return executor.circuitBreakerState();
     }
 
     private EventOwnershipDto executeOwnershipCall(UUID eventId, UUID expectedOrganizerId, String bearerToken) {

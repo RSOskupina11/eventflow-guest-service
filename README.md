@@ -28,7 +28,7 @@ flowchart LR
     Gateway["API Gateway - Envoy"]
     UserSvc["User Service :8081 (RS256 JWKS)"]
     EventSvc["Event Service :8082 (/internal/events)"]
-    K8sCM["K8s Dynamic ConfigMap"]
+    Etcd["etcd"]
 
     subgraph GuestSvc["Guest Service :8083"]
         Sec["Security Layer (RS256 JWT + Scopes)"]
@@ -36,7 +36,7 @@ flowchart LR
         Svc["Service Layer (GuestService + GuestCsvParser)"]
         ResClient["ResilientEventOwnershipClient (Retry -> CB -> Bulkhead -> Timeout)"]
         Repo["Repository Layer (Event-Scoped JPA)"]
-        DynCfg["Dynamic Config (@RefreshScope)"]
+        DynCfg["Dynamic Config (etcd)"]
     end
 
     GuestDB[("PostgreSQL 17: guest_db / guest_prod_db")]
@@ -50,7 +50,7 @@ flowchart LR
     ResClient -->|"Ownership Check (Forwarded JWT)"| EventSvc
     Svc --> Repo
     Svc --> DynCfg
-    K8sCM -.->|"Live Watch (No Restart)"| DynCfg
+    Etcd -.->|"Live Watch (No Restart)"| DynCfg
     Repo -->|"JDBC + Flyway (guest_app)"| GuestDB
 ```
 
@@ -70,10 +70,10 @@ eventflow-guest-service-1/
 ├── .github/workflows/ci-cd.yaml           # CI tests (Postgres 17 + Helm lint), dev deploy, manual prod promotion
 ├── Dockerfile                             # Multi-stage Java 21 JDK build -> non-root JRE runtime (UID 10001)
 ├── docker-compose.yml                     # Local PostgreSQL 17 database on port 5435
-├── pom.xml                                # Spring Boot 4.1.3, Spring Cloud 2025.1.5, Resilience4j, Commons CSV, Springdoc 3.2, ArchUnit
+├── pom.xml                                # Spring Boot 4.1.3, Resilience4j, Commons CSV, Springdoc 3.2, ArchUnit
 ├── helm/                                  # Kubernetes Helm chart (dev & prod environments)
 │   ├── Chart.yaml                         # Chart metadata (v0.1.0)
-│   ├── values.yaml                        # Shared defaults, JWT/Event URLs, dynamic config defaults, probes
+│   ├── values.yaml                        # Shared defaults, JWT/Event URLs, etcd connection, probes
 │   ├── values-dev.yaml                    # Dev DB URL/user (guest_db/guest_app), Swagger enabled
 │   ├── values-prod.yaml                   # Prod DB URL/user (guest_prod_db/guest_prod_app), 2 replicas, PDB on
 │   └── templates/
@@ -81,8 +81,6 @@ eventflow-guest-service-1/
 │       ├── deployment.yaml                # RollingUpdate (maxUnavailable: 0), preStop sleep, securityContext, probes
 │       ├── service.yaml                   # ClusterIP Service on port 8083
 │       ├── configmap.yaml                 # Static env config (triggers rollout via checksum/config)
-│       ├── dynamic-configmap.yaml         # Live-watched dynamic ConfigMap (updates runtime without pod restart)
-│       ├── rbac.yaml                      # Dedicated ServiceAccount + namespace-scoped Role/RoleBinding
 │       └── pdb.yaml                       # PodDisruptionBudget for high availability in production
 └── src/
     ├── main/
@@ -93,9 +91,7 @@ eventflow-guest-service-1/
     │   │   │   ├── EventOwnershipDto.java            # Response contract from Event Service internal endpoint
     │   │   │   └── ResilientEventOwnershipClient.java # RestClient + Timeouts + Resilience4j CB/Retry/Bulkhead + Micrometer
     │   │   ├── config/
-    │   │   │   ├── EventServiceClientProperties.java # Typed timeouts & Resilience4j thresholds (app.event-service.*)
-    │   │   │   ├── GuestDynamicProperties.java       # @RefreshScope @Validated runtime settings (app.guests.*)
-    │   │   │   ├── JwtProperties.java                # Typed JWT JWKS/issuer/audience settings (app.security.jwt.*)
+    │   │   │   ├── GuestSettings.java                 # JWT, static settings and validated dynamic snapshots
     │   │   │   ├── OpenApiConfig.java                # Springdoc OpenAPI 3 metadata & Bearer JWT security scheme
     │   │   │   └── SecurityConfig.java               # OAuth2 Resource Server, RS256 decoder, scope mapping, permit rules
     │   │   ├── security/
@@ -116,7 +112,7 @@ eventflow-guest-service-1/
     │   │       ├── dto/                              # Immutable Java 21 record DTOs (Create/Update/Response/Stats/CsvImport/Page)
     │   │       └── error/                            # Domain/client exceptions + RFC 9457 GlobalExceptionHandler
     │   └── resources/
-    │       ├── application.yaml                      # Spring Boot, HikariCP, Virtual Threads, Resilience4j, Actuator, K8s reload
+    │       ├── application.yaml                      # Spring Boot, HikariCP, Virtual Threads, named timeout overrides, Actuator, etcd
     │       └── db/migration/
     │           ├── V1__create_guests.sql             # Preserved empty placeholder (Azure Flyway checksum compatibility)
     │           └── V2__create_guests_table.sql       # Creates `guests` table, UNIQUE(event_id, normalized_email), indexes
@@ -140,7 +136,7 @@ eventflow-guest-service-1/
 | **CSV Bulk Import** | Apache Commons CSV (`1.14.1`) + single-batch DB duplicate lookup | Streams UTF-8 (with BOM support) headered or headerless CSVs, enforces dynamic row and byte limits, verifies event ownership **once** (no N+1 calls), deduplicates in-file and existing DB emails idempotently, and returns structured row-level errors. |
 | **Database & Migrations** | PostgreSQL 17 + Flyway + JPA `ddl-auto: validate` + `@Version` | Dedicated `guest_db`/`guest_prod_db` schema via `V2__create_guests_table.sql` (preserving `V1`), DB-enforced `UNIQUE (event_id, normalized_email)`, and SQL `GROUP BY` stats aggregation without loading rows into JVM memory. |
 | **Security (Zero-Trust)** | Spring Security OAuth2 Resource Server + Nimbus RS256 JWKS | Validates RS256 JWTs (`iss`, `aud`, `exp`, `guests:read` / `guests:write`), forwards verified Bearer token strictly to `EVENT_SERVICE_BASE_URL` (never logged), and scopes every query to the verified event. |
-| **Dynamic Configuration** | Spring Cloud Kubernetes Config (`mode: polling`, `15s`, `read-type: SINGLE`, `strategy: refresh`) + `@RefreshScope` | Polls `guest-service-dynamic` via a least-privilege namespace `Role` (`verbs: ["get"]` locked to `resourceNames: ["guest-service-dynamic"]`) so limits and kill switches reload without restarting pods. |
+| **Dynamic Configuration** | EventFlow etcd starter | Validated local snapshots refreshed by prefix watch |
 | **Health Probes & Metrics** | Spring Boot Actuator (`/livez`, `/readyz`, `/actuator/prometheus`) | DB-free `/livez` liveness probe (never restarts pods when Event Service or DB has a transient blip), DB-aware `/readyz` readiness probe, and Prometheus metrics including `resilience4j_circuitbreaker_*`, `resilience4j_retry_*`, and `resilience4j_bulkhead_*`. |
 | **Zero-Downtime & Hardening** | Java 21 Virtual Threads, `RollingUpdate` (`maxUnavailable: 0`), `preStop` sleep (`5s`), `server.shutdown=graceful`, `PodDisruptionBudget`, non-root UID `10001` | Clean connection draining on deploy/scale-down, restricted container `securityContext`, and high availability in production. |
 
@@ -158,11 +154,11 @@ Mapping against `[SLO] Navodila za projekt in kriterij ocenjevanja.pdf`:
 | **4** | **Dokumentacija** | Da | 3% | Implemented | Architecture diagram, package breakdown, API/CSV/scope docs, resilience & config reference tables in this `README.md`. |
 | **5** | **Dokumentacija API** | Ne | 4% | Implemented | Springdoc OpenAPI 3 (`/swagger-ui.html`, `/v3/api-docs`), Bearer JWT security scheme, DTO & multipart CSV schemas, RFC 9457 error responses (`API_DOCS_ENABLED`). |
 | **6** | **Cevovod CI/CD** | Ne | 6% | Implemented | `.github/workflows/ci-cd.yaml`: `postgres:17` + `./mvnw clean verify` + Helm lint/template on `dev`/PR; commit-SHA Docker build/push to ACR & dev deploy on `main`; manual promotion to prod. |
-| **7** | **Helm charts** | Ne | 5% | Implemented | Parameterized `helm/` chart with `values.yaml`, `values-dev.yaml`, `values-prod.yaml`, dynamic ConfigMap, namespace RBAC, and production PDB. |
+| **7** | **Helm charts** | Ne | 5% | Implemented | Parameterized `helm/` chart with `values.yaml`, `values-dev.yaml`, `values-prod.yaml`, etcd settings, and production PDB. |
 | **8** | **Namestitev v oblak** | Da | 6% | Ready / Configured | Wired for Azure AKS (`rso-cluster`), ACR (`eventflow.azurecr.io`), and Azure PostgreSQL Flexible Server (`eventflow-db`) in `eventflow` & `eventflow-prod`. |
 | **11** | **Preverjanje zdravja** | Ne | 5% | Implemented | Actuator `/livez` (DB-free liveness), `/readyz` (DB-aware readiness), and `startupProbe` wired in `helm/templates/deployment.yaml`. |
 | **13** | **Izolacija in toleranca napak** | Ne | 6% | Implemented | Full Resilience4j pipeline (`CircuitBreaker`, `Retry` with exponential backoff + jitter, `Bulkhead`, explicit connect/read timeouts, fail-closed `503`), verified via `ResilientEventOwnershipClientTest` against a real HTTP fault stub. |
-| **14** | **Upravljanje s konfiguracijo** | Ne | 5% | Implemented | Separated static ConfigMap, K8s Secret, env vars, and live-reloaded `guest-service-dynamic-config` (`@RefreshScope` + `@Validated`) with full parameter table below. |
+| **14** | **Upravljanje s konfiguracijo** | Ne | 5% | Implemented | Static ConfigMap, Kubernetes Secrets and validated etcd snapshots |
 | **20** | **Zbiranje metrik** | Ne | 6% | Implemented (App Side) | Micrometer Prometheus registry exposing `/actuator/prometheus` including Resilience4j Circuit Breaker, Retry, Bulkhead, HTTP, JVM, and HikariCP metrics. |
 
 > **Future Extension Seams (Coordinated with Bojan):**
@@ -211,10 +207,8 @@ UTF-8 (with optional BOM), RFC-4180 quoting:
 | `EVENT_SERVICE_CONNECT_TIMEOUT_MS` | Env | `1000` | HTTP connect timeout to Event Service (ms) |
 | `EVENT_SERVICE_READ_TIMEOUT_MS` | Env | `2000` | HTTP read timeout to Event Service (ms) |
 | `API_DOCS_ENABLED` | ConfigMap / Env | `true` (`false` in prod) | Enables/disables `/swagger-ui.html` and `/v3/api-docs` |
-| `KUBERNETES_CONFIG_ENABLED` | ConfigMap / Env | `false` (`true` in AKS) | Activates Kubernetes ConfigMap live reload (`polling` every 15s) |
-| `KUBERNETES_CONFIG_NAME` | ConfigMap / Env | `guest-service-dynamic` | Target Kubernetes ConfigMap read at runtime |
 
-### Dynamic Runtime Parameters (`guest-service-dynamic`)
+### Dynamic Runtime Parameters
 
 Can be changed at runtime without rebuilding or restarting pods:
 
@@ -256,11 +250,91 @@ EVENT_SERVICE_BASE_URL=http://localhost:8082 \
 
 ### CI/CD Workflow & Live Config Demo
 
-- **Push to `dev` / PR to `main`:** Runs `./mvnw --batch-mode clean verify` against CI `postgres:17` and validates Helm charts (`values-dev.yaml`, `values-prod.yaml`).
-- **Merge to `main`:** Builds commit-SHA image, pushes to ACR, and deploys via Helm to `eventflow`.
+- **Push to `dev`:** Runs `./mvnw --batch-mode clean verify` against CI `postgres:17` and validates Helm charts (`values-dev.yaml`, `values-prod.yaml`).
+- **Push to `main`:** Builds commit-SHA image, pushes to ACR, and deploys via Helm to `eventflow`.
 - **Manual workflow dispatch on `main`:** Promotes the verified dev image and matching chart to `eventflow-prod`.
-- **Live dynamic config update demo (AKS `eventflow`):**
-  ```bash
-  kubectl patch configmap guest-service-dynamic -n eventflow \
-    --type merge -p '{"data":{"app.guests.csv-import-enabled":"false"}}'
-  ```
+
+## Shared configuration
+
+Inject GuestSettings, which extends the starter's ServiceSettings. Use
+`getProperty(key, type)` for static settings and secrets. Spring Environment
+resolves placeholders and applies its standard property source precedence.
+Use `getDynamic(CSV_MAX_ROWS)` for the declared dynamic value.
+The two lookups stay independent even when their keys match.
+The service snapshot() method calls getDynamic() once to capture a single revision.
+JWT validation uses app.security.jwt values and requires nonblank issuer, audience and JWKS URI.
+GuestSettings.getEventServiceBaseUrl() requires a nonblank app.event-service.base-url.
+The database password stays in Spring configuration. Boot retains ownership
+of DataSource initialization. Never return settings through a controller.
+
+Declare dynamic keys and bounds in GuestSettings.dynamicSchema() using typed
+descriptors. Put local defaults and environment aliases in application.yaml.
+At startup, only declared keys seed the validated dynamic snapshot. Disabling
+etcd keeps that snapshot local. Removing a remote key restores its captured
+default. Neither getter falls back to the other source. Capture one immutable snapshot for related reads, including pagination and CSV import quotas.
+A bad update preserves the entire previous snapshot. Coordinate changes to the
+allowlist with the infrastructure sync schema and both environments.
+
+Before publication, install the reviewed starter locally with
+`(cd ../eventflow-common && bash mvnw -B clean install)`.
+For focused settings tests run `bash mvnw -B -Dtest=GuestSettingsTest test`.
+See the starter README for release publication and package permissions.
+
+Use Java 21 and grant the Guest repository read access to the parent and both
+starters at `https://maven.pkg.github.com/rsoskupina11/eventflow-common`.
+
+- `com.eventflow:configuration-spring-boot-starter:0.1.0`
+- `com.eventflow:resilience-spring-boot-starter:0.1.0`
+Before local builds supply PACKAGES_USER and PACKAGES_TOKEN (classic PAT with
+read:packages) through your secret manager. Use the Maven settings below or merge
+its github server into your private Maven settings for the other commands in this README.
+
+```bash
+./mvnw -s .mvn/github.xml clean verify
+docker build --secret id=PACKAGES_USER,env=PACKAGES_USER \
+  --secret id=PACKAGES_TOKEN,env=PACKAGES_TOKEN -t guest-service:local .
+```
+
+Local and test runs use application.yaml defaults unless eventflow.etcd.enabled
+is explicitly enabled. Use guestSettings.snapshot() once per operation for related limits. Out-of-range numbers and invalid flags reject the full update.
+The Helm deployment uses the guest-etcd Secret (username, password and ca.crt)
+and reads only /eventflow/dev/guest/ or /eventflow/prod/guest/. Initial connection
+is required in AKS. Later failures keep the last valid snapshot in memory.
+
+Follow the eventflow-infrastructure README before deploying. Seed both environments
+first. Change config/dev/guest-service.yaml there and push to main for live development
+updates. Production sync and image promotion each require a separate main dispatch
+with confirm_production=true. Check pod UIDs and restart counts before and after.
+
+## Event ownership resilience
+
+Guest builds its RestClient once using the shared factory. The application owns the
+URL, GET path, bearer token, response checks, exception translation and fail-closed
+handling of open circuits and full bulkheads. The configuration key is `event-service`.
+Resilience4j metrics keep the existing `eventService` instance label.
+
+The ownership GET explicitly uses executeWithRetry. EventServiceUnavailableException
+and ResourceAccessException are retryable. The existing mapping treats unexpected
+client errors as unavailable. Authorization failures and missing events are ignored
+by the breaker and never retried. Each attempt enters the breaker and then the bulkhead.
+
+Built-in settings and validation live in eventflow-common. Override only what differs.
+For example, use the following in a profile to raise the read timeout for this client.
+
+```yaml
+eventflow:
+  resilience:
+    clients:
+      event-service:
+        read-timeout-ms: 3000
+```
+
+The packaged application.yaml preserves EVENT_SERVICE_CONNECT_TIMEOUT_MS and
+EVENT_SERVICE_READ_TIMEOUT_MS through optional aliases. Unset aliases inherit
+eventflow.resilience.defaults, then the built-in values. A higher-priority named
+property overrides the packaged alias. Move any external app.event-service.resilience.*
+overrides to eventflow.resilience.clients.event-service.*. These settings are static.
+Restart the application to pick up changes.
+
+Run `bash mvnw -s .mvn/github.xml -Dtest=ResilientEventOwnershipClientTest test`
+after installing both modules. This test uses a local HTTP stub.
