@@ -28,6 +28,7 @@ spec:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
 
     spec:
+      serviceAccountName: {{ include "guest-service.fullname" . }}
       automountServiceAccountToken: false
 
       terminationGracePeriodSeconds: 40
