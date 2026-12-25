@@ -55,7 +55,7 @@
 		<dependency>
 			<groupId>com.eventflow</groupId>
 			<artifactId>configuration-spring-boot-starter</artifactId>
-			<version>0.1.0</version>
+			<version>0.1.1</version>
 		</dependency>
 		<dependency>
 			<groupId>org.springdoc</groupId>
@@ -65,7 +65,7 @@
 		<dependency>
 			<groupId>com.eventflow</groupId>
 			<artifactId>resilience-spring-boot-starter</artifactId>
-			<version>0.1.0</version>
+			<version>0.1.1</version>
 		</dependency>
 		<dependency>
 			<groupId>io.micrometer</groupId>
